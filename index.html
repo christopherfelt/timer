@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Timers</title>
+<meta name="theme-color" content="#111418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Timers">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root {
+    --bg: #111418; --ink: #F4F5F7; --dim: #9AA1AD;
+    --work: #1F9D55; --rest: #2563EB; --ready: #D97706; --done: #6D28D9; --mouth: #0E7490;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    transition: background-color .25s ease; }
+  .screen { display: none; height: 100%; flex-direction: column; padding: 24px; }
+  .screen.on { display: flex; }
+
+  /* Home */
+  h1 { font-size: 28px; font-weight: 700; margin: 16px 4px 24px; }
+  .choice { flex: 1; border: 0; border-radius: 28px; margin-bottom: 16px; color: #fff; text-align: left;
+    padding: 28px; display: flex; flex-direction: column; justify-content: flex-end; font: inherit; cursor: pointer; }
+  .choice:active { transform: scale(.98); }
+  .choice .t { font-size: 34px; font-weight: 700; }
+  .choice .s { font-size: 17px; opacity: .85; margin-top: 6px; }
+  #goMouth { background: var(--mouth); }
+  #goHiit { background: var(--work); margin-bottom: 0; }
+
+  /* Run */
+  .top { display: flex; justify-content: space-between; align-items: center; font-size: 17px; font-weight: 600; min-height: 32px; }
+  .phase { font-size: 48px; font-weight: 800; text-align: center; margin-top: 8vh; letter-spacing: .02em; }
+  .big { font-size: min(52vw, 38vh); font-weight: 800; text-align: center; line-height: 1;
+    font-variant-numeric: tabular-nums; margin: 2vh 0; }
+  .next { text-align: center; font-size: 20px; opacity: .85; min-height: 28px; }
+  .bar { height: 10px; border-radius: 5px; background: rgba(255,255,255,.22); overflow: hidden; margin-top: auto; }
+  .bar > div { height: 100%; width: 0; background: #fff; border-radius: 5px; }
+  .total { text-align: center; font-size: 15px; opacity: .85; margin: 10px 0 20px; font-variant-numeric: tabular-nums; }
+  .btns { display: flex; gap: 12px; }
+  .btn { flex: 1; height: 64px; border: 0; border-radius: 20px; font: inherit; font-size: 20px; font-weight: 700;
+    background: rgba(255,255,255,.22); color: #fff; cursor: pointer; }
+  .btn.primary { background: #fff; color: #111418; }
+  .btn:active { transform: scale(.97); }
+  .hint { color: var(--dim); text-align: center; font-size: 13px; margin-top: 16px; }
+</style>
+</head>
+<body>
+<section id="home" class="screen on">
+  <h1>Timers</h1>
+  <button class="choice" id="goMouth"><span class="t">Mouthwash</span><span class="s">30 seconds</span></button>
+  <button class="choice" id="goHiit"><span class="t">HIIT</span><span class="s">22 rounds · 30s work / 10s rest · 14:45</span></button>
+  <div class="hint">Turn your volume up for the beeps.</div>
+</section>
+
+<section id="run" class="screen">
+  <div class="top"><span id="round"></span><span id="label"></span></div>
+  <div class="phase" id="phase"></div>
+  <div class="big" id="big"></div>
+  <div class="next" id="next"></div>
+  <div class="bar"><div id="fill"></div></div>
+  <div class="total" id="total"></div>
+  <div class="btns">
+    <button class="btn" id="stop">Stop</button>
+    <button class="btn primary" id="pause">Pause</button>
+  </div>
+</section>
+
+<script>
+// ---- Settings ----
+const READY = 5, WORK = 30, REST = 10, ROUNDS = 22, MOUTH = 30;
+
+const COLORS = { ready: "#D97706", work: "#1F9D55", rest: "#2563EB", mouth: "#0E7490", done: "#6D28D9", home: "#111418" };
+const $ = id => document.getElementById(id);
+
+function hiitPlan() {
+  const p = [{ kind: "ready", name: "Get ready", dur: READY }];
+  for (let r = 1; r <= ROUNDS; r++) {
+    p.push({ kind: "work", name: "Work", dur: WORK, round: r });
+    p.push({ kind: "rest", name: "Rest", dur: REST, round: r });
+  }
+  return p;
+}
+const mouthPlan = () => [{ kind: "mouth", name: "Swish", dur: MOUTH }];
+
+// ---- Audio (Web Audio; set to play even on silent) ----
+let ac = null;
+function unlockAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+  if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+  if (ac.state === "suspended") ac.resume();
+  // a silent blip to fully unlock iOS
+  tone(440, 0.01, 0, 0.0001);
+}
+function tone(freq, dur, delay = 0, vol = 0.5) {
+  if (!ac) return;
+  const t = ac.currentTime + delay;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = "sine"; o.frequency.value = freq;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+const sounds = {
+  tick:  () => tone(880, 0.12),
+  work:  () => { tone(1320, 0.18); tone(1320, 0.3, 0.22); },
+  rest:  () => tone(520, 0.45),
+  done:  () => { tone(784, 0.25); tone(988, 0.25, 0.25); tone(1175, 0.6, 0.5); },
+};
+
+// ---- Keep screen awake ----
+let lock = null;
+async function wake(on) {
+  try {
+    if (on && "wakeLock" in navigator && !lock) { lock = await navigator.wakeLock.request("screen"); lock.addEventListener("release", () => lock = null); }
+    if (!on && lock) { await lock.release(); lock = null; }
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && run && !run.paused) wake(true); });
+
+// ---- Engine (timestamp based, so it never drifts) ----
+let run = null, raf = null;
+
+function start(plan, title) {
+  unlockAudio();
+  const total = plan.reduce((s, p) => s + p.dur, 0);
+  run = { plan, title, total, startedAt: performance.now(), pausedMs: 0, paused: false, pauseAt: 0, idx: -1, lastSec: null, finished: false };
+  $("home").classList.remove("on"); $("run").classList.add("on");
+  $("pause").textContent = "Pause";
+  wake(true);
+  loop();
+}
+
+function elapsed() {
+  const now = run.paused ? run.pauseAt : performance.now();
+  return (now - run.startedAt - run.pausedMs) / 1000;
+}
+
+function loop() {
+  if (!run) return;
+  const e = elapsed();
+  if (e >= run.total) return finish();
+
+  // find phase
+  let acc = 0, idx = 0;
+  for (; idx < run.plan.length; idx++) { if (e < acc + run.plan[idx].dur) break; acc += run.plan[idx].dur; }
+  const ph = run.plan[idx];
+  const left = ph.dur - (e - acc);
+  const sec = Math.ceil(left);
+
+  if (idx !== run.idx) {
+    if (run.idx !== -2) { // -2 = just resumed from pause: redraw without a sound
+      if (ph.kind === "work" || ph.kind === "mouth") sounds.work(); else sounds.rest();
+    }
+    run.idx = idx; run.lastSec = sec;
+    document.body.style.backgroundColor = COLORS[ph.kind];
+    $("phase").textContent = ph.name;
+    $("round").textContent = ph.round ? `Round ${ph.round} of ${ROUNDS}` : "";
+    $("label").textContent = run.title;
+    const nx = run.plan[idx + 1];
+    $("next").textContent = nx ? `Next: ${nx.name} ${nx.dur}s` : "Last one";
+  }
+  if (sec !== run.lastSec) { if (sec <= 3 && sec >= 1) sounds.tick(); run.lastSec = sec; }
+
+  $("big").textContent = sec;
+  $("fill").style.width = `${Math.min(100, (e / run.total) * 100)}%`;
+  $("total").textContent = `${fmt(run.total - e)} left`;
+  raf = requestAnimationFrame(loop);
+}
+
+function finish() {
+  cancelAnimationFrame(raf);
+  run.finished = true;
+  sounds.done();
+  document.body.style.backgroundColor = COLORS.done;
+  $("phase").textContent = "Done";
+  $("big").textContent = "✓";
+  $("round").textContent = ""; $("next").textContent = "";
+  $("fill").style.width = "100%"; $("total").textContent = fmt(run.total) + " complete";
+  $("pause").textContent = "Again";
+  wake(false);
+}
+
+function fmt(s) { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+
+function goHome() {
+  cancelAnimationFrame(raf); run = null; wake(false);
+  document.body.style.backgroundColor = COLORS.home;
+  $("run").classList.remove("on"); $("home").classList.add("on");
+}
+
+$("goMouth").onclick = () => start(mouthPlan(), "Mouthwash");
+$("goHiit").onclick = () => start(hiitPlan(), "HIIT");
+$("stop").onclick = goHome;
+$("pause").onclick = () => {
+  if (!run) return;
+  unlockAudio();
+  if (run.finished) return start(run.plan, run.title);
+  if (run.paused) {
+    run.pausedMs += performance.now() - run.pauseAt; run.paused = false;
+    $("pause").textContent = "Pause"; wake(true); loop();
+  } else {
+    run.paused = true; run.pauseAt = performance.now(); cancelAnimationFrame(raf);
+    $("pause").textContent = "Resume"; $("phase").textContent = "Paused"; run.idx = -2; wake(false);
+  }
+};
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
